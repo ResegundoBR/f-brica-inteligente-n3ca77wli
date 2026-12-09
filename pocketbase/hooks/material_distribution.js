@@ -622,6 +622,22 @@ routerAdd(
           // Esse saldo alimenta primeiro as demandas de OP vinculadas até zerar sua falta;
           // O restante (excedente) fica como entrada direta ao estoque geral.
           // Registramos a movimentação de Entrada do total do saldo de uma só vez:
+          // TRAVA anti-duplicação: incluir na razão da Entrada os IDs de TODAS as
+          // faltas alimentadas por ela. O hook on_material_receipt_to_inventory
+          // soma as Entradas existentes com reason ~ shortageId antes de criar a
+          // sua; sem os IDs aqui, ele não enxerga esta Entrada e cria uma segunda
+          // (bug das duplicatas de 5ms da OC #38960).
+          var fedShortageIds = []
+          if (shortageId && fedShortageIds.indexOf(shortageId) === -1) {
+            fedShortageIds.push(shortageId)
+          }
+          for (var fs = 0; fs < opDemands.length; fs++) {
+            var fsId = opDemands[fs].shortage.id
+            if (fedShortageIds.indexOf(fsId) === -1) fedShortageIds.push(fsId)
+          }
+          var fedSuffix =
+            fedShortageIds.length > 0 ? ' (IDs: ' + fedShortageIds.join(', ') + ')' : ''
+
           var balanceAfterEntrada = Math.round((runningBalance + itemSaldo) * 10000) / 10000
 
           // Rateio de frete por VALOR deste item da entrega
@@ -634,7 +650,10 @@ routerAdd(
           entrada.set('inventory_id', invRecord.id)
           entrada.set('quantity', itemSaldo)
           entrada.set('type', 'Entrada')
-          entrada.set('reason', 'Entrada integral da ' + ocLabel + ' - Item ' + (code || it.id))
+          entrada.set(
+            'reason',
+            'Entrada integral da ' + ocLabel + ' - Item ' + (code || it.id) + fedSuffix,
+          )
           entrada.set('arrival_date', todayStr)
           entrada.set('balance_after', balanceAfterEntrada)
           if (unitPrice > 0) entrada.set('unit_price', unitPrice)

@@ -7,11 +7,11 @@ onRecordAfterUpdateSuccess((e) => {
   if (!description) return e.next()
 
   var shortageId = e.record.id
+  // NUNCA inventar estoque: se received_quantity é 0 (status Recebido marcado
+  // sem recebimento físico — ex. reparo/conciliação), nenhuma entrada é criada.
+  // Fallback antigo para totalQty criava entradas fantasma (bug de 09/12 22:00).
   var receivedQty = Number(e.record.getFloat('received_quantity')) || 0
-  var totalQty = Number(e.record.getFloat('quantity')) || 0
-
-  var targetQty =
-    newStatus === 'Recebido' ? (receivedQty > 0 ? receivedQty : totalQty) : receivedQty
+  var targetQty = receivedQty
   if (targetQty <= 0) return e.next()
 
   try {
@@ -66,6 +66,42 @@ onRecordAfterUpdateSuccess((e) => {
   }
 
   var alreadyAdded = 0
+  // TRAVA anti-duplicação (bug da OC #38960): a "Entrada integral da OC" pode
+  // ter alimentado esta falta SEM citar o id dela no motivo (entradas antigas)
+  // — nesse caso, não criar uma segunda entrada. Assinatura: uma "Entrada
+  // integral da OC" do MESMO inventário, mesma quantidade e criada a menos de
+  // 2 minutos desta falta marcada como Recebida.
+  try {
+    var dupIntegral = $app.findRecordsByFilter(
+      'inventory_movements',
+      "inventory_id = '" +
+        inventoryRecord.id +
+        "' && type = 'Entrada' && reason ~ 'Entrada integral da OC'",
+      '-created',
+      50,
+      0,
+    )
+    var nowMs = Date.now()
+    for (var di = 0; di < dupIntegral.length; di++) {
+      var dMov = dupIntegral[di]
+      var dQty = Number(dMov.getFloat('quantity')) || 0
+      var dRaw = dMov.getString('created') || ''
+      var dCreated = new Date(String(dRaw).replace(' ', 'T')).getTime()
+      if (
+        Math.abs(dQty - targetQty) < 0.0001 &&
+        dCreated > 0 &&
+        Math.abs(nowMs - dCreated) <= 120000
+      ) {
+        console.log(
+          'SKIP duplicate entry: shortage ' +
+            shortageId +
+            ' already fed by "Entrada integral da OC" ' +
+            dMov.id,
+        )
+        return e.next()
+      }
+    }
+  } catch (_) {}
   try {
     var existingMovements = $app.findRecordsByFilter(
       'inventory_movements',

@@ -3,6 +3,16 @@ import { useRealtime } from '@/hooks/use-realtime'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { FileText, Layers } from 'lucide-react'
 import { parseISO, isBefore, startOfDay } from 'date-fns'
 import { SuprimentosHeader } from './components/SuprimentosHeader'
@@ -35,6 +45,7 @@ export default function OrdensCompraPage() {
   const [grouped, setGrouped] = useState(false)
   const [selectedSector, setSelectedSector] = useState<string | null>(null)
   const [sectorModalOpen, setSectorModalOpen] = useState(false)
+  const [pendingReceived, setPendingReceived] = useState<{ id: string } | null>(null)
   const { toast } = useToast()
 
   const fetchOCs = async () => {
@@ -64,7 +75,7 @@ export default function OrdensCompraPage() {
   useRealtime('ordem_compra_itens', fetchOCs)
   useRealtime('material_shortages', fetchShortages)
 
-  const handleStatusChange = async (id: string, status: string) => {
+  const applyStatus = async (id: string, status: string) => {
     try {
       await updateOrdemCompraStatus(id, status)
       toast({ title: 'Status atualizado' })
@@ -72,6 +83,24 @@ export default function OrdensCompraPage() {
     } catch (err: any) {
       toast({ title: 'Erro', description: err.message, variant: 'destructive' })
     }
+  }
+
+  // Marcar como "Recebida" uma OC sem nenhuma quantidade recebida exige confirmação explícita
+  const handleStatusChange = async (id: string, status: string) => {
+    if (status === 'Recebida') {
+      try {
+        const items = await getOrdemCompraItens(id)
+        const totalReceived = items.reduce((s, i) => s + (Number(i.received_quantity) || 0), 0)
+        if (totalReceived === 0) {
+          setPendingReceived({ id })
+          return
+        }
+      } catch (err: any) {
+        toast({ title: 'Erro', description: err.message, variant: 'destructive' })
+        return
+      }
+    }
+    await applyStatus(id, status)
   }
 
   const handleViewDoc = async (oc: OrdemCompra) => {
@@ -221,6 +250,35 @@ export default function OrdensCompraPage() {
       />
 
       <OrdemCompraDocument oc={docOc} items={docItems} open={docOpen} onOpenChange={setDocOpen} />
+
+      <AlertDialog
+        open={pendingReceived !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingReceived(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Confirmar recebimento integral?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Nenhum item desta OC possui quantidade recebida. Confirmar recebimento integral mesmo
+              assim?
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const target = pendingReceived
+                setPendingReceived(null)
+                if (target) applyStatus(target.id, 'Recebida')
+              }}
+            >
+              Confirmar
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <MaterialShortageBySectorModal
         sector={selectedSector}

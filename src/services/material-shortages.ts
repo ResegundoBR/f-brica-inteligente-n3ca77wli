@@ -1,5 +1,5 @@
 import pb from '@/lib/pocketbase/client'
-import type { MaterialShortage } from '@/types'
+import type { MaterialShortage, OrdemCompra, OrdemCompraItem } from '@/types'
 
 export const getMaterialShortages = () =>
   pb.collection('material_shortages').getFullList<MaterialShortage>({
@@ -99,6 +99,47 @@ export async function upsertMaterialShortage(
   return executionPromise
 }
 
+/**
+ * Retorna a OC encerrada (Recebida/Cancelada) vinculada ao registro de solicitação, se houver.
+ * Registro preso em OC encerrada não pode ser consolidado por cima: o item sumiria de Compras.
+ */
+async function findClosedOcForShortage(shortageId: string): Promise<OrdemCompra | null> {
+  try {
+    const links = await pb.collection('ordem_compra_itens').getFullList<OrdemCompraItem>({
+      filter: `material_shortage_id = "${shortageId}"`,
+      expand: 'oc_id',
+    })
+    for (const link of links) {
+      const oc = link.expand?.oc_id
+      if (oc && (oc.status === 'Recebida' || oc.status === 'Cancelada')) return oc
+    }
+  } catch (err) {
+    console.warn('Erro ao verificar OC vinculada à solicitação:', err)
+  }
+  return null
+}
+
+/**
+ * Busca o primeiro registro aberto candidato que NÃO esteja preso em OC encerrada.
+ * Também devolve o número da OC encerrada encontrada (para registrar a origem na observação).
+ */
+async function findOpenShortageCandidate(
+  filter: string,
+): Promise<{ record: MaterialShortage | null; closedOcNumber: string | null }> {
+  const results = await pb.collection('material_shortages').getList<MaterialShortage>(1, 10, {
+    filter,
+    sort: 'created',
+    expand: 'order_id',
+  })
+  let closedOcNumber: string | null = null
+  for (const candidate of results.items) {
+    const closedOc = await findClosedOcForShortage(candidate.id)
+    if (!closedOc) return { record: candidate, closedOcNumber }
+    closedOcNumber = closedOcNumber || closedOc.oc_number || closedOc.id
+  }
+  return { record: null, closedOcNumber }
+}
+
 async function executeUpsertMaterialShortage(
   input: UpsertMaterialShortageInput,
   userNameOrEmail?: string,
@@ -117,6 +158,7 @@ async function executeUpsertMaterialShortage(
   const batchId = (input.batch_id as string | undefined)?.trim() || null
 
   let existingRecord: MaterialShortage | null = null
+  let closedOcNumber: string | null = null
 
   // 1. Montar filtro para buscar registro em aberto
   if (batchId && !orderId) {
@@ -124,14 +166,9 @@ async function executeUpsertMaterialShortage(
     // Garante que NUNCA nasçam dois registros de excedente para o mesmo lote
     const searchFilter = `(${OPEN_SHORTAGE_STATUS_FILTER}) && (order_id = '' || order_id = null) && batch_id = '${batchId.replace(/'/g, "\\'")}'`
     try {
-      const results = await pb.collection('material_shortages').getList<MaterialShortage>(1, 1, {
-        filter: searchFilter,
-        sort: 'created',
-        expand: 'order_id',
-      })
-      if (results.items.length > 0) {
-        existingRecord = results.items[0]
-      }
+      const found = await findOpenShortageCandidate(searchFilter)
+      existingRecord = found.record
+      closedOcNumber = closedOcNumber || found.closedOcNumber
     } catch (err) {
       console.warn('Erro ao buscar duplicatas por batch_id em material_shortages:', err)
     }
@@ -139,14 +176,9 @@ async function executeUpsertMaterialShortage(
     // Mesmo código E mesmo order_id
     const searchFilter = `(${OPEN_SHORTAGE_STATUS_FILTER}) && order_id = '${orderId}' && code = '${cleanCode.replace(/'/g, "\\'")}'`
     try {
-      const results = await pb.collection('material_shortages').getList<MaterialShortage>(1, 1, {
-        filter: searchFilter,
-        sort: 'created',
-        expand: 'order_id',
-      })
-      if (results.items.length > 0) {
-        existingRecord = results.items[0]
-      }
+      const found = await findOpenShortageCandidate(searchFilter)
+      existingRecord = found.record
+      closedOcNumber = closedOcNumber || found.closedOcNumber
     } catch (err) {
       console.warn('Erro ao buscar duplicatas por order_id em material_shortages:', err)
     }
@@ -154,14 +186,11 @@ async function executeUpsertMaterialShortage(
     // ALTERAÇÃO 1 (a): Quando order_id vier vazio/nulo, buscar registro ABERTO
     // (não cancelado) do mesmo code INDEPENDENTE de order_id (qualquer valor, incluindo preenchido).
     try {
-      const results = await pb.collection('material_shortages').getList<MaterialShortage>(1, 1, {
-        filter: `(${OPEN_SHORTAGE_STATUS_FILTER}) && code = '${cleanCode.replace(/'/g, "\\'")}'`,
-        sort: 'created',
-        expand: 'order_id',
-      })
-      if (results.items.length > 0) {
-        existingRecord = results.items[0]
-      }
+      const found = await findOpenShortageCandidate(
+        `(${OPEN_SHORTAGE_STATUS_FILTER}) && code = '${cleanCode.replace(/'/g, "\\'")}'`,
+      )
+      existingRecord = found.record
+      closedOcNumber = closedOcNumber || found.closedOcNumber
     } catch (err) {
       console.warn('Erro ao buscar duplicatas por code aberto em material_shortages:', err)
     }
@@ -171,14 +200,9 @@ async function executeUpsertMaterialShortage(
   if (!existingRecord && !orderId && cleanDesc && cleanSector) {
     try {
       const descFilter = `(${OPEN_SHORTAGE_STATUS_FILTER}) && sector = '${cleanSector.replace(/'/g, "\\'")}' && description = '${cleanDesc.replace(/'/g, "\\'")}'`
-      const results = await pb.collection('material_shortages').getList<MaterialShortage>(1, 1, {
-        filter: descFilter,
-        sort: 'created',
-        expand: 'order_id',
-      })
-      if (results.items.length > 0) {
-        existingRecord = results.items[0]
-      }
+      const found = await findOpenShortageCandidate(descFilter)
+      existingRecord = found.record
+      closedOcNumber = closedOcNumber || found.closedOcNumber
     } catch {
       // Ignora erro de busca
     }
@@ -254,6 +278,10 @@ async function executeUpsertMaterialShortage(
 
   // 3. Caso contrário: CRIAR novo registro
   let initialObs = input.observation || ''
+  if (closedOcNumber) {
+    const originNote = `Origem: re-sinalização de ${new Date().toLocaleDateString('pt-BR')} por ${userNameOrEmail || 'Usuário'} — registro anterior preso em OC ${closedOcNumber} encerrada`
+    initialObs = initialObs ? `${initialObs} | ${originNote}` : originNote
+  }
   if (options?.bypassCheck && options?.bypassReason) {
     const bypassNote = `Criado avulso com justificativa: ${options.bypassReason}`
     initialObs = initialObs ? `${initialObs} | ${bypassNote}` : bypassNote

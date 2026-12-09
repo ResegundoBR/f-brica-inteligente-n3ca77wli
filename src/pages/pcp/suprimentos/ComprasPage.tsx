@@ -97,14 +97,15 @@ export default function ComprasPage() {
   useRealtime('ordens_de_compra', fetchShortages)
   useRealtime('ordem_compra_itens', fetchShortages)
 
-  // Mapa de shortageId -> OcLinkInfo (com OC ativa não-cancelada)
+  // Mapa de shortageId -> OcLinkInfo (somente OC ATIVA: Pendente ou Enviada)
+  // OC Recebida/Cancelada encerrada não prende o item: ele volta para "Aguardando OC"
   // Leva em conta também lotes (batch_id): se algum membro do lote tem OC, propaga para o batch
   const shortageOcMap = useMemo(() => {
     const map = new Map<string, OcLinkInfo>()
     for (const it of activeOcItems) {
       if (!it.material_shortage_id) continue
       const oc = it.expand?.oc_id
-      if (!oc || oc.status === 'Cancelada') continue
+      if (!oc || (oc.status !== 'Pendente' && oc.status !== 'Enviada')) continue
       const linkInfo: OcLinkInfo = {
         ocId: oc.id,
         ocNumber: oc.oc_number,

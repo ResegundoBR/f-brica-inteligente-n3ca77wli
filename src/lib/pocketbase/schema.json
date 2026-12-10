@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-10T14:25:52.772Z",
+  "generatedAt": "2026-12-10T15:18:23.753Z",
   "collections": [
     {
       "name": "users",
@@ -1763,6 +1763,12 @@
           "required": false,
           "system": false,
           "collectionRef": "components"
+        },
+        {
+          "name": "consumable",
+          "type": "bool",
+          "required": false,
+          "system": false
         }
       ],
       "indexes": ["CREATE UNIQUE INDEX idx_inventory_code ON inventory (code COLLATE NOCASE)"]

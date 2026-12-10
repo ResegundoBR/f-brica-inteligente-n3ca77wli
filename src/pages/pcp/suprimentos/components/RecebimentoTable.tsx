@@ -22,6 +22,7 @@ import {
   Warehouse,
   Package,
   FileText,
+  AlertTriangle,
 } from 'lucide-react'
 import { cn, formatQuantity } from '@/lib/utils'
 import { SupplierGroupSection } from './SupplierGroupSection'
@@ -642,11 +643,13 @@ function OcGroupRow({
   onDistribuir,
   onDistribuirOcItem,
   onEntradaIntegralOc,
+  inconsistent = false,
 }: {
   group: OcGroupedRecebimento
   onDistribuir: (item: MaterialShortage) => void
   onDistribuirOcItem?: (ocItem: OrdemCompraItem) => void
   onEntradaIntegralOc?: (oc: OrdemCompra) => void
+  inconsistent?: boolean
 }) {
   const [expanded, setExpanded] = useState(true)
   const pct =
@@ -713,15 +716,19 @@ function OcGroupRow({
             variant="outline"
             className={cn(
               'text-[11px] whitespace-nowrap',
-              group.oc.status === 'Pendente' &&
-                'border-amber-300 bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-200',
-              group.oc.status === 'Enviada' &&
+              inconsistent
+                ? 'border-amber-400 bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200 dark:border-amber-700 font-semibold'
+                : group.oc.status === 'Pendente' &&
+                    'border-amber-300 bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-200',
+              !inconsistent &&
+                group.oc.status === 'Enviada' &&
                 'border-blue-300 bg-blue-50 text-blue-900 dark:bg-blue-950 dark:text-blue-200',
-              group.oc.status === 'Recebida' &&
+              !inconsistent &&
+                group.oc.status === 'Recebida' &&
                 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200',
             )}
           >
-            {group.oc.status || 'Ativa'}
+            {inconsistent ? 'Recebida (inconsistente)' : group.oc.status || 'Ativa'}
           </Badge>
 
           {/* Botão de Ação: Dar entrada integral da OC */}
@@ -783,6 +790,7 @@ export function RecebimentoTable({
   onDistribuirOcItem,
   onEntradaIntegralOc,
 }: RecebimentoTableProps) {
+  const [semOcExpanded, setSemOcExpanded] = useState(false)
   // Mapeamento de shortageId -> Ordem de Compra ativa vinculada
   const shortageToOcMap = useMemo(() => {
     const map = new Map<string, OrdemCompra>()
@@ -815,7 +823,7 @@ export function RecebimentoTable({
 
   // 1. Visão padrão: 'Por Ordem de Compra'
   // Constrói cada OC DIRETAMENTE a partir dos seus itens (activeOcItems)
-  const { ocGroups, semOcDisplayItems } = useMemo(() => {
+  const { ocGroups, inconsistentOcGroups, semOcDisplayItems } = useMemo(() => {
     // Mapa rápido de shortageId -> MaterialShortage
     const shortagesMap = new Map<string, MaterialShortage>()
     for (const s of items) {
@@ -865,6 +873,7 @@ export function RecebimentoTable({
     }
 
     const ocGroupsList: OcGroupedRecebimento[] = []
+    const inconsistentOcGroups: OcGroupedRecebimento[] = []
 
     for (const [, { oc, items: ocItensList }] of ocMap.entries()) {
       const itemRows: OcItemDisplayRow[] = []
@@ -986,17 +995,23 @@ export function RecebimentoTable({
         return 0
       })
 
-      // Se a OC ainda tem itens pendentes (ou está ativa), exibimos no painel
+      // Se a OC ainda tem itens pendentes (ou está ativa), exibimos no painel.
+      // OC 'Recebida' com saldo em aberto vai para o bloco de inconsistência (separado).
       const hasPendingItems = itemRows.some((r) => r.saldoQty > 0.0001)
       if (hasPendingItems || oc.status !== 'Recebida') {
-        ocGroupsList.push({
+        const grouped: OcGroupedRecebimento = {
           oc,
           supplier: oc.supplier || '-',
           expectedDate: oc.expected_date,
           totalItemsCount: itemRows.length,
           receivedItemsCount: fullyReceivedCount,
           itemRows,
-        })
+        }
+        if (oc.status === 'Recebida' && hasPendingItems) {
+          inconsistentOcGroups.push(grouped)
+        } else {
+          ocGroupsList.push(grouped)
+        }
       }
     }
 
@@ -1016,7 +1031,18 @@ export function RecebimentoTable({
       }
     }
 
-    return { ocGroups: ocGroupsList, semOcDisplayItems: semOc }
+    // Ordena OCs inconsistentes (Recebida com saldo) por número decrescente
+    inconsistentOcGroups.sort((a, b) => {
+      const numA = parseInt(a.oc.oc_number, 10) || 0
+      const numB = parseInt(b.oc.oc_number, 10) || 0
+      return numB - numA
+    })
+
+    return {
+      ocGroups: ocGroupsList,
+      inconsistentOcGroups,
+      semOcDisplayItems: semOc,
+    }
   }, [displayItems, activeOcItems, items])
 
   // 2. Visão alternativa: 'Agrupar por Fornecedor'
@@ -1130,43 +1156,91 @@ export function RecebimentoTable({
         </div>
       )}
 
-      {/* 2. Bloco: Sem ordem de compra */}
-      {semOcDisplayItems.length > 0 && (
-        <div className="space-y-3 pt-2">
+      {/* 2. Bloco: OCs marcadas como Recebida com saldo em aberto (inconsistência) */}
+      {inconsistentOcGroups.length > 0 && (
+        <div className="space-y-4">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-2">
-              <Package className="w-4 h-4 text-amber-600" />
-              Sem ordem de compra ({semOcDisplayItems.length})
+            <h3 className="text-sm font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600" />⚠ OCs marcadas como Recebida com
+              saldo em aberto ({inconsistentOcGroups.length})
             </h3>
             <span className="text-xs text-muted-foreground">
-              Solicitações de compra individuais sem Ordem de Compra vinculada
+              OC marcada como Recebida, mas ainda há itens com saldo não recebido — o saldo pode ser
+              real
             </span>
           </div>
 
-          <div className="bg-white dark:bg-slate-900 rounded-lg border shadow-sm overflow-hidden">
-            <Table>
-              <TableCols />
-              <TableBody>
-                {semOcDisplayItems.map((displayItem) => (
-                  <RecebimentoRow
-                    key={displayItem.id}
-                    displayItem={displayItem}
-                    codeInputs={codeInputs}
-                    onCodeChange={onCodeChange}
-                    onDistribuir={onDistribuir}
-                  />
-                ))}
-              </TableBody>
-            </Table>
+          <div className="space-y-3">
+            {inconsistentOcGroups.map((group) => (
+              <OcGroupRow
+                key={group.oc.id}
+                group={group}
+                inconsistent
+                onDistribuir={onDistribuir}
+                onDistribuirOcItem={onDistribuirOcItem}
+                onEntradaIntegralOc={onEntradaIntegralOc}
+              />
+            ))}
           </div>
         </div>
       )}
 
-      {ocGroups.length === 0 && semOcDisplayItems.length === 0 && (
-        <div className="p-8 text-center border-2 border-dashed rounded-xl border-slate-200 dark:border-slate-800 text-slate-400 font-medium">
-          Nenhum item aguardando recebimento no momento.
+      {/* 3. Bloco recolhido: Sem ordem de compra (rodapé) */}
+      {semOcDisplayItems.length > 0 && (
+        <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setSemOcExpanded((v) => !v)}
+            className="flex items-center justify-between w-full rounded-lg border bg-white dark:bg-slate-900 shadow-xs px-3.5 py-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+          >
+            <span className="flex items-center gap-2 text-sm font-semibold text-slate-800 dark:text-slate-200">
+              {semOcExpanded ? (
+                <ChevronDown className="w-4 h-4 text-amber-600" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-amber-600" />
+              )}
+              <Package className="w-4 h-4 text-amber-600" />
+              Aguardando geração de OC — gerencie em Compras
+              <Badge
+                variant="outline"
+                className="border-amber-300 bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-200 text-[11px]"
+              >
+                {semOcDisplayItems.length} {semOcDisplayItems.length === 1 ? 'item' : 'itens'}
+              </Badge>
+            </span>
+            <span className="hidden sm:block text-xs text-muted-foreground">
+              Solicitações de compra sem Ordem de Compra vinculada
+            </span>
+          </button>
+
+          {semOcExpanded && (
+            <div className="bg-white dark:bg-slate-900 rounded-lg border shadow-sm overflow-hidden">
+              <Table>
+                <TableCols />
+                <TableBody>
+                  {semOcDisplayItems.map((displayItem) => (
+                    <RecebimentoRow
+                      key={displayItem.id}
+                      displayItem={displayItem}
+                      codeInputs={codeInputs}
+                      onCodeChange={onCodeChange}
+                      onDistribuir={onDistribuir}
+                    />
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
         </div>
       )}
+
+      {ocGroups.length === 0 &&
+        inconsistentOcGroups.length === 0 &&
+        semOcDisplayItems.length === 0 && (
+          <div className="p-8 text-center border-2 border-dashed rounded-xl border-slate-200 dark:border-slate-800 text-slate-400 font-medium">
+            Nenhum item aguardando recebimento no momento.
+          </div>
+        )}
     </div>
   )
 }

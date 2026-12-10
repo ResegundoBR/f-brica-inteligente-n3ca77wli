@@ -664,6 +664,95 @@ routerAdd(
           $app.save(entrada)
           runningBalance = balanceAfterEntrada
 
+          // Baixa automática de item consumível (regra INTEGRAL do gestor):
+          // material não estocado (tinta, lixa, fita...) faz Entrada + Saída da
+          // MESMA quantidade no mesmo instante da entrada integral da OC. A Saída
+          // nasce DEPOIS da Entrada — o AfterCreateSuccess de inventory_movements
+          // já somou o saldo, então a trava de saldo insuficiente
+          // (on_inventory_movement_create) não dispara e o saldo líquido do item
+          // fica igual. unit_price/total_value ficam preservados só na Entrada
+          // (a Saída não recebe valor). Espelha a lógica de
+          // on_material_receipt_to_inventory.js (0.0.515).
+          try {
+            if (invRecord.getBool('consumable') === true) {
+              // Guard dedupe: não criar a Saída se já existir Saída do mesmo
+              // inventário, mesma quantidade e motivo "Consumo imediato" há menos
+              // de 2 minutos (proteção contra reprocessamento em rajada).
+              var hasRecentAutoExit = false
+              try {
+                var recentAutoExits = $app.findRecordsByFilter(
+                  'inventory_movements',
+                  "inventory_id = '" +
+                    invRecord.id +
+                    "' && type = 'Saída' && reason ~ 'Consumo imediato'",
+                  '-created',
+                  20,
+                  0,
+                )
+                var autoExitNowMs = Date.now()
+                for (var ax = 0; ax < recentAutoExits.length; ax++) {
+                  var axQty = Number(recentAutoExits[ax].getFloat('quantity')) || 0
+                  var axRaw = recentAutoExits[ax].getString('created') || ''
+                  var axCreated = new Date(String(axRaw).replace(' ', 'T')).getTime()
+                  if (
+                    Math.abs(axQty - itemSaldo) < 0.0001 &&
+                    axCreated > 0 &&
+                    Math.abs(autoExitNowMs - axCreated) <= 120000
+                  ) {
+                    hasRecentAutoExit = true
+                    break
+                  }
+                }
+              } catch (_) {}
+
+              if (hasRecentAutoExit) {
+                console.log(
+                  'Consumo imediato: Saída automática recente já existe para inventário ' +
+                    invRecord.id +
+                    ' (qty=' +
+                    itemSaldo +
+                    ') — nada feito.',
+                )
+              } else {
+                var exitBalance = balanceAfterEntrada
+                try {
+                  var invAfterEntry = $app.findRecordById('inventory', invRecord.id)
+                  exitBalance = Number(invAfterEntry.getFloat('quantity')) || 0
+                } catch (_) {}
+                exitBalance = Math.round(Math.max(0, exitBalance - itemSaldo) * 10000) / 10000
+
+                var autoExit = new Record(movCol)
+                autoExit.set('inventory_id', invRecord.id)
+                autoExit.set('quantity', itemSaldo)
+                autoExit.set('type', 'Saída')
+                autoExit.set(
+                  'reason',
+                  'Consumo imediato — material não estocado (ref. Entrada ' + entrada.id + ')',
+                )
+                autoExit.set('exit_date', todayStr)
+                autoExit.set('balance_after', exitBalance)
+                if (userId) autoExit.set('user_id', userId)
+                $app.save(autoExit)
+                runningBalance = exitBalance
+                console.log(
+                  'Consumo imediato: Saída ' +
+                    autoExit.id +
+                    ' (qty=' +
+                    itemSaldo +
+                    ') criada a partir da Entrada ' +
+                    entrada.id +
+                    ' do item ' +
+                    (invRecord.getString('code') || invRecord.id) +
+                    ' via entrada integral da ' +
+                    ocLabel +
+                    ' — saldo líquido inalterado.',
+                )
+              }
+            }
+          } catch (exitErr) {
+            console.log('Consumo imediato: erro ao criar Saída automática — ' + String(exitErr))
+          }
+
           // Agora distribuir para as OPs com demanda pendente
           var remainingToDistribute = itemSaldo
 
@@ -705,27 +794,45 @@ routerAdd(
               } catch (_) {}
             }
 
-            var balanceAfterSaida = Math.round((runningBalance - allocQty) * 10000) / 10000
-            var saida = new Record(movCol)
-            saida.set('inventory_id', invRecord.id)
-            saida.set('quantity', allocQty)
-            saida.set('type', 'Saída')
-            saida.set(
-              'reason',
-              'Distribuição para OP' +
-                (opNumber ? ' ' + opNumber : '') +
-                ' (ID: ' +
-                targetShortage.id +
-                ') via entrada integral da ' +
-                ocLabel,
-            )
-            saida.set('exit_date', todayStr)
-            saida.set('balance_after', balanceAfterSaida)
-            if (demand.order_id) saida.set('order_id', demand.order_id)
-            if (userId) saida.set('user_id', userId)
-            if (unitPrice > 0) saida.set('unit_price', unitPrice)
-            $app.save(saida)
-            runningBalance = balanceAfterSaida
+            // Item consumível (Consumo imediato): a Entrada integral já foi
+            // baixada na hora pela Saída automática criada logo após a Entrada —
+            // não existe estoque para separar para a OP, então a distribuição
+            // NÃO cria Saída de estoque (a falta acima continua sendo marcada
+            // como Recebida; evita saldo negativo e disparo da trava de saldo
+            // insuficiente). Comporta-se como o caminho via solicitação.
+            if (invRecord.getBool('consumable') === true) {
+              console.log(
+                'Consumo imediato: distribuição para OP sem Saída de estoque (item consumível ' +
+                  (invRecord.getString('code') || invRecord.id) +
+                  ', qty=' +
+                  allocQty +
+                  ', falta ' +
+                  targetShortage.id +
+                  ').',
+              )
+            } else {
+              var balanceAfterSaida = Math.round((runningBalance - allocQty) * 10000) / 10000
+              var saida = new Record(movCol)
+              saida.set('inventory_id', invRecord.id)
+              saida.set('quantity', allocQty)
+              saida.set('type', 'Saída')
+              saida.set(
+                'reason',
+                'Distribuição para OP' +
+                  (opNumber ? ' ' + opNumber : '') +
+                  ' (ID: ' +
+                  targetShortage.id +
+                  ') via entrada integral da ' +
+                  ocLabel,
+              )
+              saida.set('exit_date', todayStr)
+              saida.set('balance_after', balanceAfterSaida)
+              if (demand.order_id) saida.set('order_id', demand.order_id)
+              if (userId) saida.set('user_id', userId)
+              if (unitPrice > 0) saida.set('unit_price', unitPrice)
+              $app.save(saida)
+              runningBalance = balanceAfterSaida
+            }
 
             // Mensagem para a OP
             if (demand.order_id && userId) {

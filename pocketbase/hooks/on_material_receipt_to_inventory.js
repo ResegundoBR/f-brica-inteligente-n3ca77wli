@@ -177,6 +177,92 @@ onRecordAfterUpdateSuccess((e) => {
     }
 
     $app.save(movement)
+
+    // Baixa automática de item consumível (regra INTEGRAL do gestor): material
+    // não estocado (tinta, lixa, fita...) faz Entrada + Saída da MESMA
+    // quantidade no mesmo instante do recebimento. A Saída nasce DEPOIS da
+    // Entrada — o AfterCreateSuccess de inventory_movements já somou o saldo,
+    // então a trava de saldo insuficiente (on_inventory_movement_create) não
+    // dispara e o saldo líquido do item fica igual. unit_price/total_value
+    // ficam preservados só na Entrada (a Saída não recebe valor).
+    try {
+      if (inventoryRecord.getBool('consumable') === true) {
+        // Guard dedupe: não criar a Saída se já existir Saída do mesmo
+        // inventário, mesma quantidade e motivo "Consumo imediato" há menos
+        // de 2 minutos (proteção contra reprocessamento em rajada).
+        var hasRecentAutoExit = false
+        try {
+          var recentAutoExits = $app.findRecordsByFilter(
+            'inventory_movements',
+            "inventory_id = '" +
+              inventoryRecord.id +
+              "' && type = 'Saída' && reason ~ 'Consumo imediato'",
+            '-created',
+            20,
+            0,
+          )
+          var autoExitNowMs = Date.now()
+          for (var ax = 0; ax < recentAutoExits.length; ax++) {
+            var axQty = Number(recentAutoExits[ax].getFloat('quantity')) || 0
+            var axRaw = recentAutoExits[ax].getString('created') || ''
+            var axCreated = new Date(String(axRaw).replace(' ', 'T')).getTime()
+            if (
+              Math.abs(axQty - qtyToAdd) < 0.0001 &&
+              axCreated > 0 &&
+              Math.abs(autoExitNowMs - axCreated) <= 120000
+            ) {
+              hasRecentAutoExit = true
+              break
+            }
+          }
+        } catch (_) {}
+
+        if (hasRecentAutoExit) {
+          console.log(
+            'Consumo imediato: Saída automática recente já existe para inventário ' +
+              inventoryRecord.id +
+              ' (qty=' +
+              qtyToAdd +
+              ') — nada feito.',
+          )
+        } else {
+          var exitBalance = qtyToAdd
+          try {
+            var invAfterEntry = $app.findRecordById('inventory', inventoryRecord.id)
+            exitBalance = Number(invAfterEntry.getFloat('quantity')) || 0
+          } catch (_) {}
+          exitBalance = Math.round(Math.max(0, exitBalance - qtyToAdd) * 10000) / 10000
+
+          var autoExitCol = $app.findCollectionByNameOrId('inventory_movements')
+          var autoExit = new Record(autoExitCol)
+          autoExit.set('inventory_id', inventoryRecord.id)
+          autoExit.set('quantity', qtyToAdd)
+          autoExit.set('type', 'Saída')
+          autoExit.set(
+            'reason',
+            'Consumo imediato — material não estocado (ref. Entrada ' + movement.id + ')',
+          )
+          autoExit.set('exit_date', todayStr)
+          autoExit.set('balance_after', exitBalance)
+          if (requestedBy) autoExit.set('user_id', requestedBy)
+          if (orderId) autoExit.set('order_id', orderId)
+          $app.save(autoExit)
+          console.log(
+            'Consumo imediato: Saída ' +
+              autoExit.id +
+              ' (qty=' +
+              qtyToAdd +
+              ') criada a partir da Entrada ' +
+              movement.id +
+              ' do item ' +
+              (inventoryRecord.getString('code') || inventoryRecord.id) +
+              ' — saldo líquido inalterado.',
+          )
+        }
+      }
+    } catch (exitErr) {
+      console.log('Consumo imediato: erro ao criar Saída automática — ' + String(exitErr))
+    }
   } catch (err) {
     console.log('Error creating inventory movement:', err.message)
   }

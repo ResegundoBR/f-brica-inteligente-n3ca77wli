@@ -467,6 +467,7 @@ export interface Inventory {
   min_quantity?: number
   unit?: string
   component_id?: string
+  consumable?: boolean
   created: string
   updated: string
   expand?: {

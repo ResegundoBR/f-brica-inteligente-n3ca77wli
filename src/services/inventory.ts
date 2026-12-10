@@ -30,6 +30,7 @@ export const updateInventoryItem = (
     min_quantity: number
     unit: string
     component_id: string
+    consumable: boolean
   }>,
 ) => pb.collection('inventory').update(id, data)
 

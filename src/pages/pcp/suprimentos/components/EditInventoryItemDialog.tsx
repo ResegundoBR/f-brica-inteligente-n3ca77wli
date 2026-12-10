@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import {
   Dialog,
   DialogContent,
@@ -11,7 +11,10 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
+import { Checkbox } from '@/components/ui/checkbox'
 import { useToast } from '@/hooks/use-toast'
+import { useAuth } from '@/hooks/use-auth'
+import { Zap } from 'lucide-react'
 import pb from '@/lib/pocketbase/client'
 import { updateInventoryItem } from '@/services/inventory'
 import { Inventory, MasterComponent, ComponentCategory } from '@/types'
@@ -36,6 +39,7 @@ export interface EditInventoryItemData {
   quantity?: number // somente leitura (saldo de estoque)
   min_quantity?: number
   unit?: string
+  consumable?: boolean
   isCatalogOnly?: boolean
 }
 
@@ -76,7 +80,25 @@ export function EditInventoryItemDialog({
   const [isCreatingComponent, setIsCreatingComponent] = useState(false)
   const [componentCreated, setComponentCreated] = useState(false)
   const [linkedComponentId, setLinkedComponentId] = useState<string | undefined>(undefined)
+  const [consumable, setConsumable] = useState(false)
   const { toast } = useToast()
+  const { user } = useAuth()
+
+  // Somente perfis Suprimentos/admin podem editar o flag de consumo imediato
+  const canEditConsumable = useMemo(() => {
+    if (!user) return false
+    const role = user.expand?.role
+    if (!role) {
+      return user.role === 'admin' || user.email === 'reginaldo.segundo@planagroup.com.br'
+    }
+    return (
+      !!role.access_suprimentos ||
+      !!role.access_pcp ||
+      role.name === 'admin' ||
+      role.name === 'Administrador' ||
+      user.email === 'reginaldo.segundo@planagroup.com.br'
+    )
+  }, [user])
 
   // Carregar categorias se não fornecidas externamente
   useEffect(() => {
@@ -100,6 +122,7 @@ export function EditInventoryItemDialog({
       setUnit(item.unit || 'un')
       setComponentCreated(false)
       setLinkedComponentId(item.componentId)
+      setConsumable(!!item.consumable)
 
       // Se temos componentId, buscar dados do componente (especialmente categoria)
       if (item.componentId) {
@@ -146,6 +169,14 @@ export function EditInventoryItemDialog({
           setCategory('__NONE__')
         }
       }
+
+      // O valor do flag consumível vem do registro de estoque (chamadores não passam o campo)
+      if (!item.isCatalogOnly && item.id) {
+        pb.collection('inventory')
+          .getOne<Inventory>(item.id)
+          .then((inv) => setConsumable(!!inv.consumable))
+          .catch(() => {})
+      }
     }
   }, [open, item])
 
@@ -187,6 +218,7 @@ export function EditInventoryItemDialog({
             description: trimmedDesc,
             min_quantity: parsedMin,
             unit: trimmedUnit,
+            consumable,
           })) as unknown as Inventory
         } catch (invErr: any) {
           console.error('Erro ao atualizar inventory:', invErr)
@@ -417,6 +449,32 @@ export function EditInventoryItemDialog({
               />
             </div>
           </div>
+
+          {/* CONSUMO IMEDIATO (item consumível — baixa automática no recebimento) */}
+          {!isCatalogOnly && (
+            <div className="flex items-start space-x-3 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3">
+              <Checkbox
+                id="edit-item-consumable"
+                checked={consumable}
+                onCheckedChange={(c) => setConsumable(!!c)}
+                disabled={isSaving || !canEditConsumable}
+                className="mt-0.5"
+              />
+              <div className="space-y-0.5">
+                <Label
+                  htmlFor="edit-item-consumable"
+                  className="text-xs font-semibold flex items-center gap-1.5"
+                >
+                  <Zap className="size-3.5 text-amber-600" /> Consumo imediato
+                </Label>
+                <p className="text-[11px] text-muted-foreground">
+                  Item consumível (não estocado): o recebimento integral dá baixa automática no
+                  saldo, sem entrada em estoque.
+                  {!canEditConsumable && ' Somente Suprimentos/admin podem alterar.'}
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* SUGESTÃO: CRIAR COMPONENTE PARA ESTE ITEM (se inventory_item não tiver component_id vinculado) */}
           {showCreateComponentSuggestion &&

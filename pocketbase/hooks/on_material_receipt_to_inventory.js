@@ -1,6 +1,24 @@
+/// <reference path="./repair-markers.js" />
 onRecordAfterUpdateSuccess((e) => {
   var newStatus = e.record.getString('status')
   if (newStatus !== 'Recebido' && newStatus !== 'Recebido_Parcial') return e.next()
+
+  // NÃO REMOVER — trava da migration 0182 (reparo das OCs "zumbis" de 06/11):
+  // o reparo marcou faltas como 'Recebido' com received_quantity preenchida, mas
+  // SEM gerar estoque (material já entrado e baixado — decisão do gestor). O hook
+  // NÃO deve criar "Recebimento de Solicitação" para esses eventos: quando a
+  // observação carrega o marcador do reparo 0182, pular a geração de entrada.
+  var obsForGuard = String(e.record.getString('observation') || '')
+  for (var mgi = 0; mgi < REPAIR_MARKERS_0182.length; mgi++) {
+    if (obsForGuard.indexOf(REPAIR_MARKERS_0182[mgi]) !== -1) {
+      console.log(
+        'SKIP inventory entry (reparo 0182): shortage ' +
+          e.record.id +
+          ' recebida fisicamente em 06/11 — entrada de estoque NÃO gerada.',
+      )
+      return e.next()
+    }
+  }
 
   var code = (e.record.getString('code') || '').trim()
   var description = (e.record.getString('description') || '').trim()

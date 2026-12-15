@@ -134,22 +134,26 @@ export function EditInventoryItemDialog({
             } else {
               setCategory(item.category || '__NONE__')
             }
+            // Valor do flag vem do cadastro mestre (component), em ambos os modos
+            setConsumable(!!comp.consumable)
           })
           .catch(() => {
             setCategory(item.category || '__NONE__')
           })
-      } else if (item.category) {
-        setCategory(item.category)
       } else {
-        // Tenta buscar componente no mestre por código ou id
-        const targetId = item.id
-        if (targetId && item.isCatalogOnly) {
+        // Tenta buscar componente no mestre por código, id (catálogo) ou registro de estoque
+        const fetchComp = (comp: MasterComponent) => {
+          if (comp.category) setCategory(comp.category)
+          else setCategory('__NONE__')
+          // O valor do flag consumível vem do cadastro mestre (components), em ambos os modos
+          setConsumable(!!comp.consumable)
+        }
+
+        const targetId = item.isCatalogOnly ? item.id : undefined
+        if (targetId) {
           pb.collection('components')
             .getOne<MasterComponent>(targetId)
-            .then((comp) => {
-              if (comp.category) setCategory(comp.category)
-              else setCategory('__NONE__')
-            })
+            .then(fetchComp)
             .catch(() => setCategory('__NONE__'))
         } else if (item.code) {
           const cleanCode = item.code.trim().replace(/["'\\]/g, '')
@@ -158,24 +162,29 @@ export function EditInventoryItemDialog({
             .then((list) => {
               if (list.length > 0) {
                 setLinkedComponentId(list[0].id)
-                if (list[0].category) setCategory(list[0].category)
-                else setCategory('__NONE__')
+                fetchComp(list[0])
               } else {
                 setCategory('__NONE__')
+                // Sem componente mestre: valor do registro de estoque (chamadores não passam o campo)
+                if (!item.isCatalogOnly && item.id) {
+                  pb.collection('inventory')
+                    .getOne<Inventory>(item.id)
+                    .then((inv) => setConsumable(!!inv.consumable))
+                    .catch(() => {})
+                }
               }
             })
             .catch(() => setCategory('__NONE__'))
         } else {
           setCategory('__NONE__')
+          // Sem código nem componente: valor do registro de estoque
+          if (!item.isCatalogOnly && item.id) {
+            pb.collection('inventory')
+              .getOne<Inventory>(item.id)
+              .then((inv) => setConsumable(!!inv.consumable))
+              .catch(() => {})
+          }
         }
-      }
-
-      // O valor do flag consumível vem do registro de estoque (chamadores não passam o campo)
-      if (!item.isCatalogOnly && item.id) {
-        pb.collection('inventory')
-          .getOne<Inventory>(item.id)
-          .then((inv) => setConsumable(!!inv.consumable))
-          .catch(() => {})
       }
     }
   }, [open, item])
@@ -280,6 +289,7 @@ export function EditInventoryItemDialog({
               min_quantity: parsedMin,
               unit: trimmedUnit,
               category: selectedCat,
+              consumable,
             })
           } catch (compErr: any) {
             console.error('Erro ao atualizar componente catálogo:', compErr)
@@ -450,31 +460,29 @@ export function EditInventoryItemDialog({
             </div>
           </div>
 
-          {/* CONSUMO IMEDIATO (item consumível — baixa automática no recebimento) */}
-          {!isCatalogOnly && (
-            <div className="flex items-start space-x-3 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3">
-              <Checkbox
-                id="edit-item-consumable"
-                checked={consumable}
-                onCheckedChange={(c) => setConsumable(!!c)}
-                disabled={isSaving || !canEditConsumable}
-                className="mt-0.5"
-              />
-              <div className="space-y-0.5">
-                <Label
-                  htmlFor="edit-item-consumable"
-                  className="text-xs font-semibold flex items-center gap-1.5"
-                >
-                  <Zap className="size-3.5 text-amber-600" /> Consumo imediato
-                </Label>
-                <p className="text-[11px] text-muted-foreground">
-                  Item consumível (não estocado): o recebimento integral dá baixa automática no
-                  saldo, sem entrada em estoque.
-                  {!canEditConsumable && ' Somente Suprimentos/admin podem alterar.'}
-                </p>
-              </div>
+          {/* CONSUMO IMEDIATO (item consumível — baixa automática no recebimento; ambos os modos) */}
+          <div className="flex items-start space-x-3 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3">
+            <Checkbox
+              id="edit-item-consumable"
+              checked={consumable}
+              onCheckedChange={(c) => setConsumable(!!c)}
+              disabled={isSaving || !canEditConsumable}
+              className="mt-0.5"
+            />
+            <div className="space-y-0.5">
+              <Label
+                htmlFor="edit-item-consumable"
+                className="text-xs font-semibold flex items-center gap-1.5"
+              >
+                <Zap className="size-3.5 text-amber-600" /> Consumo imediato
+              </Label>
+              <p className="text-[11px] text-muted-foreground">
+                Item consumível (não estocado): o recebimento integral dá baixa automática no saldo,
+                sem entrada em estoque.
+                {!canEditConsumable && ' Somente Suprimentos/admin podem alterar.'}
+              </p>
             </div>
-          )}
+          </div>
 
           {/* SUGESTÃO: CRIAR COMPONENTE PARA ESTE ITEM (se inventory_item não tiver component_id vinculado) */}
           {showCreateComponentSuggestion &&

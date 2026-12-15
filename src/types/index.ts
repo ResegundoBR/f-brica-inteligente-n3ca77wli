@@ -448,6 +448,7 @@ export interface MasterComponent {
   min_quantity?: number
   category?: string
   active?: boolean
+  consumable?: boolean
   source?: 'inventory' | 'catalog' | 'manual' | 'imported'
   deactivated_by?: string
   deactivated_at?: string

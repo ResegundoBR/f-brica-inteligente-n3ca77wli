@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-10T17:14:55.003Z",
+  "generatedAt": "2026-12-15T18:38:55.528Z",
   "collections": [
     {
       "name": "users",
@@ -2660,6 +2660,12 @@
         {
           "name": "min_quantity",
           "type": "number",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "consumable",
+          "type": "bool",
           "required": false,
           "system": false
         }

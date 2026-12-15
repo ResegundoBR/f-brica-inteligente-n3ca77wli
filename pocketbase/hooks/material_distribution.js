@@ -436,6 +436,41 @@ routerAdd(
           invRecord.set('quantity', 0)
           invRecord.set('min_quantity', 0)
           invRecord.set('unit', 'un')
+
+          // PARTE 2 da baixa automática de consumíveis: item consumível recebido
+          // SEM registro de estoque ganha o registro na hora (entrada integral da
+          // OC), herdando consumable=true do cadastro mestre (components) quando
+          // disponível — assim o bloco de Saída "Consumo imediato" adiante também
+          // cobre este caso. Itens não consumíveis seguem o comportamento de
+          // sempre (registro criado, sem Saída automática).
+          var masterComponent = null
+          if (code) {
+            try {
+              masterComponent = $app.findFirstRecordByFilter(
+                'components',
+                "code = '" + code.replace(/'/g, "''") + "'",
+              )
+            } catch (_) {}
+          }
+          if (!masterComponent && description) {
+            try {
+              masterComponent = $app.findFirstRecordByFilter(
+                'components',
+                "description = '" + description.replace(/'/g, "''") + "'",
+              )
+            } catch (_) {}
+          }
+          if (masterComponent) {
+            try {
+              invRecord.set('component_id', masterComponent.id)
+            } catch (_) {}
+            try {
+              if (masterComponent.getBool('consumable') === true) {
+                invRecord.set('consumable', true)
+              }
+            } catch (_) {}
+          }
+
           $app.save(invRecord)
           if (!code) code = finalCode
           invRecord = $app.findRecordById('inventory', invRecord.id)

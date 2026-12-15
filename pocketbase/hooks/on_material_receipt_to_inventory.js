@@ -71,6 +71,41 @@ onRecordAfterUpdateSuccess((e) => {
       inventoryRecord.set('quantity', 0)
       inventoryRecord.set('min_quantity', 0)
       inventoryRecord.set('unit', 'un')
+
+      // PARTE 2 da baixa automática de consumíveis: item consumível recebido
+      // SEM registro de estoque ganha o registro na hora, herdando
+      // consumable=true do cadastro mestre (components) quando disponível —
+      // assim o bloco de Saída "Consumo imediato" abaixo também cobre este
+      // caso (antes, sem inventory, nada era baixado). Itens não consumíveis
+      // seguem o comportamento de sempre (registro criado, sem Saída).
+      var masterComponent = null
+      if (code) {
+        try {
+          masterComponent = $app.findFirstRecordByFilter(
+            'components',
+            "code = '" + code.replace(/'/g, "''") + "'",
+          )
+        } catch (_) {}
+      }
+      if (!masterComponent && description) {
+        try {
+          masterComponent = $app.findFirstRecordByFilter(
+            'components',
+            "description = '" + description.replace(/'/g, "''") + "'",
+          )
+        } catch (_) {}
+      }
+      if (masterComponent) {
+        try {
+          inventoryRecord.set('component_id', masterComponent.id)
+        } catch (_) {}
+        try {
+          if (masterComponent.getBool('consumable') === true) {
+            inventoryRecord.set('consumable', true)
+          }
+        } catch (_) {}
+      }
+
       $app.saveNoValidate(inventoryRecord)
     } catch (err) {
       console.log('Error creating inventory record:', err.message)
